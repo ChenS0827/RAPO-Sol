@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raposol"
+version = "0.1.0"
+description = "Retrieval-augmented fine-tuning and preference optimization for repository-level Solidity generation."
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.0",
+  "transformers>=4.40",
+  "datasets>=2.18",
+  "accelerate>=0.29",
+  "peft>=0.10",
+  "trl>=0.8",
+  "bitsandbytes>=0.43",
+  "nltk>=3.8",
+  "tqdm>=4.66",
+  "sentencepiece>=0.2",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
