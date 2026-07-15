@@ -1,179 +1,234 @@
-# RAPO-Sol Reproduction
+# RAPO-Sol: Retrieval-Augmented Preference Optimization for Repository-Level Solidity Code Generation
 
-This repository contains the code used to reproduce the RAPO-Sol training and evaluation pipeline for repository-level Solidity code generation.
+RAPO-Sol is a two-stage training framework for generating complete Solidity contracts and libraries from natural-language requirements. The framework combines Retrieval-Augmented Fine-Tuning (RAFT) with Direct Preference Optimization (DPO): RAFT exposes the model to related contract structures during training, while DPO teaches the model to distinguish reference implementations from close but semantically flawed alternatives. Retrieval is used only during training; generation remains retrieval-free.
 
-The pipeline has four stages:
+This repository contains the training, preference-construction, generation, and evaluation code used in the paper **“RAPO-Sol: Retrieval-Augmented Preference Optimization for Repository-Level Solidity Code Generation.”**
 
-1. Retrieval-augmented fine-tuning (RAFT) with fixed BM25 retrieval results.
-2. Preference-pair construction with Solidity Semantic-Anchor Perturbation (SAP).
-3. Direct Preference Optimization (DPO) initialized from the RAFT adapter.
-4. Requirement-only generation and offline evaluation.
+## Method overview
 
-At inference time, no retrieved examples are appended to the prompt.
+The pipeline consists of four steps:
 
-## Directory Layout
+1. **Retrieval-Augmented Fine-Tuning.** BM25 retrieves similar requirement-contract pairs from the training split. The retrieved examples are appended to the training input, while the current reference contract remains the prediction target.
+2. **Preference construction.** The reference contract is used as the chosen response. A rejected response is produced by Solidity Semantic-Anchor Perturbation (SAP), which targets validation conditions, visibility modifiers, data locations, context variables, payment operations, and low-level calls.
+3. **Direct Preference Optimization.** DPO starts from the RAFT adapter and trains the model to prefer the reference contract over its SAP-perturbed counterpart.
+4. **Requirement-only generation.** At evaluation time, the model receives only the natural-language requirement. No retrieval index or retrieved example is required.
+
+## Repository layout
 
 ```text
-RAPO-sol/
-  build_preferences.py      # SAP, logical, and surface rejected-sample construction
-  train_raft.py             # SFT or RAFT LoRA training
-  train_dpo.py              # DPO training from an SFT/RAFT adapter
-  generate.py               # Requirement-only generation
-  evaluate.py               # BLEU and optional SolidityScore evaluation
-  check_environment.py      # Server environment and path check
-  run_experiment.py         # Full pipeline driver
-  src/raposol/              # Shared configuration, data, model, and metric code
+RAPO-Sol/
+├── build_preferences.py      # Construct SAP, SLP, or GLP preference pairs
+├── train_raft.py             # Train SFT or RAFT LoRA adapters
+├── train_dpo.py              # Run DPO from an SFT or RAFT adapter
+├── generate.py               # Generate contracts from requirements only
+├── evaluate.py               # Compute BLEU and optional SolidityScore
+├── run_experiment.py         # Run the end-to-end pipeline
+├── check_environment.py      # Validate packages, paths, and model settings
+├── scripts/
+│   └── run_three_models.sh   # Run the main pipeline for all three models
+└── src/raposol/
+    ├── config.py             # Experiment and model configuration
+    ├── data.py               # Prompt construction and dataset preprocessing
+    ├── metrics.py            # BLEU and SolidityScore
+    ├── modeling.py           # Model, quantization, and LoRA utilities
+    ├── perturb.py            # SAP, SLP, and GLP implementations
+    └── training_utils.py     # Shared training helpers
 ```
 
-## Server Setup
+## Dataset
 
-Create an environment with Python 3.10 or later:
+The paper evaluates RAPO-Sol on SolidityBench, which contains 5,470 natural-language requirement and Solidity contract pairs collected from Synthetix, OpenZeppelin, and verified contracts on Etherscan.
+
+| Split | Samples | Proportion |
+| --- | ---: | ---: |
+| Training | 4,376 | 80% |
+| Validation | 547 | 10% |
+| Test | 547 | 10% |
+| **Total** | **5,470** | **100%** |
+
+RAFT expects offline BM25 results in the following files:
+
+```text
+retrieval_results/
+├── train_bm25_top5.json
+├── val_bm25_top5.json
+└── test_bm25_top5.json
+```
+
+Each record must contain `index`, `filename`, `description`, `code`, and `RA_result`. Every item in `RA_result` should provide `RA_description`, `RA_code`, and, when available, a BM25 `score`.
+
+The retrieval index must be built exclusively from the training split. The current training sample must be excluded from its own retrieval results. To match the paper, retrieval preprocessing must also remove same-repository examples when repository metadata is available, contract-family variants, and near duplicates after normalization.
+
+> **Artifact status:** the `RAFT/retrieval_results/train_bm25_top5.json` file currently stored beside this repository contains 3,000 training records, whereas the paper uses all 4,376 training samples. It is therefore suitable for code inspection and partial experiments, but it cannot reproduce the reported results. Provide the complete filtered training retrieval file through `RAPOSOL_TRAIN_PATH` or `--train-path` for full reproduction.
+
+## Models
+
+The experiments use three instruction-tuned code models of comparable scale:
+
+- `meta-llama/CodeLlama-7b-Instruct-hf`
+- `deepseek-ai/deepseek-coder-6.7b-instruct`
+- `Qwen/Qwen2.5-Coder-7B-Instruct`
+
+The default configuration expects local model directories. Environment variables may instead point to Hugging Face model IDs when network access and model permissions are available.
+
+## Environment
+
+The paper reports experiments with Python 3.12 and PyTorch 2.8.0 on one NVIDIA RTX 5090 GPU with 32 GB of VRAM. The current implementation uses LoRA, mixed precision, and 8-bit model loading; a CUDA-capable NVIDIA GPU is therefore required for training.
 
 ```bash
-cd RAPO-sol
-python -m venv .venv
+cd RAPO-Sol
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -U pip
-pip install -r requirements.txt
-```
-
-If installing as a package is preferred:
-
-```bash
-pip install -e .
-```
-
-Check the runtime before launching a long job:
-
-```bash
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 python check_environment.py
 ```
 
-## Data and Model Paths
+The project can also be installed in editable mode:
 
-By default, the code expects the same layout as the local experiment folder:
+```bash
+python -m pip install -e .
+```
+
+## Data and model paths
+
+The default directory layout is:
 
 ```text
 code/
-  RAFT/retrieval_results/
-    train_bm25_top5.json
-    val_bm25_top5.json
-    test_bm25_top5.json
-  CodeLlama-7b-Instruct-hf/
-  Qwen2.5-Coder-7B-Instruct/
-  deepseek-coder-6.7b-instruct/
-  RAPO-sol/
+├── RAFT/
+│   └── retrieval_results/
+├── CodeLlama-7b-Instruct-hf/
+├── Qwen2.5-Coder-7B-Instruct/
+├── deepseek-coder-6.7b-instruct/
+└── RAPO-Sol/
 ```
 
-On a cloud server, set environment variables instead of editing source files:
+For another layout, set the shared roots:
 
 ```bash
 export RAPOSOL_DATA_ROOT=/path/to/retrieval_results
 export RAPOSOL_MODEL_ROOT=/path/to/models
 ```
 
-or set exact paths:
+Individual paths can also be configured:
 
 ```bash
 export RAPOSOL_TRAIN_PATH=/path/to/train_bm25_top5.json
 export RAPOSOL_VAL_PATH=/path/to/val_bm25_top5.json
 export RAPOSOL_TEST_PATH=/path/to/test_bm25_top5.json
-export CODELLAMA_MODEL_PATH=/path/to/CodeLlama-7b-Instruct-hf
-export QWEN_MODEL_PATH=/path/to/Qwen2.5-Coder-7B-Instruct
-export DEEPSEEK_MODEL_PATH=/path/to/deepseek-coder-6.7b-instruct
+export CODELLAMA_MODEL_PATH=meta-llama/CodeLlama-7b-Instruct-hf
+export QWEN_MODEL_PATH=Qwen/Qwen2.5-Coder-7B-Instruct
+export DEEPSEEK_MODEL_PATH=deepseek-ai/deepseek-coder-6.7b-instruct
 ```
 
-The model path variables may also point to Hugging Face model IDs if the server has network access and the required permissions.
+## Main configuration
 
-## One-Model Pipeline
+The defaults follow the paper:
+
+| Setting | Value |
+| --- | ---: |
+| RAFT retrieval size | `k = 1` |
+| SFT/RAFT epochs | 3 |
+| DPO epochs | 1 |
+| Training batch size | 2 |
+| Gradient accumulation | 8 |
+| SFT/RAFT learning rate | `2e-5` |
+| DPO learning rate | `5e-6` |
+| DPO beta | 0.1 |
+| LoRA rank | 16 |
+| LoRA alpha | 32 |
+| LoRA dropout | 0.05 |
+| Warmup ratio | 0.05 |
+| SAP perturbation ratio | `tau = 0.1` |
+
+All evaluation generations use greedy decoding and requirement-only prompts.
+
+## Running RAPO-Sol
+
+### Complete pipeline for one model
 
 ```bash
 python build_preferences.py --strategy sap --tau 0.1 --seeds 42
 python train_raft.py --model codellama --mode raft
-python train_dpo.py --model codellama
+python train_dpo.py --model codellama --init-stage raft
 python generate.py --model codellama --stage raft_dpo
-python evaluate.py --generation-path results/codellama_raft_dpo_generations.json
+python evaluate.py \
+  --generation-path results/codellama_raft_dpo_generations.json \
+  --with-solidity-score
 ```
 
-Available model keys:
+Valid model keys are `codellama`, `deepseek`, and `qwen`.
 
-- `codellama`
-- `qwen`
-- `deepseek`
-
-## Three-Model Pipeline
+### Complete pipeline for all models
 
 ```bash
 bash scripts/run_three_models.sh
 ```
 
-Equivalent Python driver:
+The equivalent Python driver is:
 
 ```bash
-python run_experiment.py --models codellama,qwen,deepseek
+python run_experiment.py \
+  --models codellama,qwen,deepseek \
+  --with-solidity-score
 ```
 
-For the SFT+DPO ablation, use:
+Use `--debug-samples` for a small end-to-end smoke test before launching a full training run:
 
 ```bash
-python run_experiment.py --models codellama,qwen,deepseek --init-stage sft
+python run_experiment.py --models codellama --debug-samples 8
 ```
 
-## Main Hyperparameters
-
-The default settings match the paper configuration:
-
-- RAFT retrieval size: `top_k=1`
-- RAFT epochs: `3`
-- DPO epochs: `1`
-- Training batch size: `2`
-- Gradient accumulation: `8`
-- RAFT learning rate: `2e-5`
-- DPO learning rate: `5e-6`
-- DPO beta: `0.1`
-- LoRA rank: `16`
-- LoRA alpha: `32`
-- LoRA dropout: `0.05`
-- SAP perturbation ratio: `tau=0.1`
-
-To use the larger per-model settings from the earlier RAFT scripts:
+### SFT baseline and SFT+DPO ablation
 
 ```bash
-python train_raft.py --model codellama --mode raft --legacy-raft-params
+python train_raft.py --model codellama --mode sft
+python train_dpo.py --model codellama --init-stage sft
+python generate.py --model codellama --stage sft_dpo
 ```
 
-## RQ2: Rejected-Sample Strategy Comparison
+### Rejected-response strategies
+
+The repository implements the three strategies compared in the paper:
+
+- `surface`: surface-level perturbation (SLP)
+- `logical`: general logical perturbation (GLP)
+- `sap`: Solidity Semantic-Anchor Perturbation
 
 ```bash
 python build_preferences.py --strategy surface --output-path preferences/train_surface.json
 python build_preferences.py --strategy logical --output-path preferences/train_logical.json
-python build_preferences.py --strategy sap --tau 0.1 --output-path preferences/train_sap.json
-
-python train_dpo.py --model codellama --preference-path preferences/train_surface.json --output-dir outputs/codellama_raft_dpo_surface
-python train_dpo.py --model codellama --preference-path preferences/train_logical.json --output-dir outputs/codellama_raft_dpo_logical
-python train_dpo.py --model codellama --preference-path preferences/train_sap.json --output-dir outputs/codellama_raft_dpo_sap
+python build_preferences.py --strategy sap --tau 0.1 --output-path preferences/train_sap_tau0.1.json
 ```
 
-## RQ4: Sensitivity Experiments
+### Sensitivity experiments
 
 Retrieval size:
 
 ```bash
 python train_raft.py --model codellama --mode raft --top-k 1 --output-dir outputs/codellama_raft_k1
+python train_raft.py --model codellama --mode raft --top-k 2 --output-dir outputs/codellama_raft_k2
 python train_raft.py --model codellama --mode raft --top-k 3 --output-dir outputs/codellama_raft_k3
 ```
 
 SAP perturbation ratio:
 
 ```bash
-python build_preferences.py --strategy sap --tau 0.05 --output-path preferences/train_sap_tau0.05.json
-python build_preferences.py --strategy sap --tau 0.10 --output-path preferences/train_sap_tau0.10.json
-python build_preferences.py --strategy sap --tau 0.20 --output-path preferences/train_sap_tau0.20.json
+python build_preferences.py --strategy sap --tau 0.1 --output-path preferences/train_sap_tau0.1.json
+python build_preferences.py --strategy sap --tau 0.3 --output-path preferences/train_sap_tau0.3.json
+python build_preferences.py --strategy sap --tau 0.5 --output-path preferences/train_sap_tau0.5.json
+python build_preferences.py --strategy sap --tau 0.7 --output-path preferences/train_sap_tau0.7.json
 ```
 
 ## Evaluation
 
-BLEU:
+The paper reports BLEU and SolidityScore:
+
+- **BLEU** measures surface-level overlap between generated and reference contracts.
+- **SolidityScore** compares contextual token representations under the same requirement and applies IDF weights derived solely from the Solidity training split.
+
+BLEU evaluation:
 
 ```bash
 python evaluate.py --generation-path results/codellama_raft_dpo_generations.json
@@ -184,21 +239,42 @@ BLEU and SolidityScore:
 ```bash
 python evaluate.py \
   --generation-path results/codellama_raft_dpo_generations.json \
-  --with-solidity-score
+  --with-solidity-score \
+  --train-path /path/to/full/train_bm25_top5.json
 ```
 
-SolidityScore uses `Chain-GPT/Solidity-LLM` by default and computes IDF weights from the training split.
+`Chain-GPT/Solidity-LLM` is used as the default Solidity encoder. SolidityScore requires access to this model or a compatible local path supplied through `--solidity-model`.
+
+## Main results
+
+The full RAFT+DPO pipeline achieves the best result for every evaluated model and metric:
+
+| Model | SFT BLEU | SFT SS | RAPO-Sol BLEU | RAPO-Sol SS |
+| --- | ---: | ---: | ---: | ---: |
+| CodeLlama-7B-Instruct-HF | 28.173 | 0.641 | **36.423** | **0.693** |
+| DeepSeek-Coder-6.7B-Instruct | 24.314 | 0.609 | **31.626** | **0.677** |
+| Qwen2.5-Coder-7B-Instruct | 35.962 | 0.653 | **41.263** | **0.707** |
+
+These scores are comparative offline measurements. They do not guarantee that generated contracts compile, pass tests, or are secure. Deployment requires compilation, testing, static analysis, and expert security review.
 
 ## Outputs
 
-- RAFT adapters: `outputs/<model>_raft/final_model`
-- DPO adapters: `outputs/<model>_raft_dpo/final_model`
-- Preference data: `preferences/train_sap_tau0.1.json`
-- Generations: `results/<model>_raft_dpo_generations.json`
-- Metrics: `results/<model>_raft_dpo_generations.metrics.json`
+- SFT/RAFT adapters: `outputs/<model>_<stage>/final_model`
+- DPO adapters: `outputs/<model>_<init-stage>_dpo/final_model`
+- Preference data: `preferences/*.json`
+- Generations: `results/*_generations.json`
+- Evaluation results: `results/*.metrics.json`
 
-## Reproducibility Notes
+## Reproducibility checklist
 
-The current local RAFT training JSON contains 3000 samples. The paper reports 4376 training samples. To reproduce the reported setting, use the full training split through `RAPOSOL_TRAIN_PATH` or `--train-path`.
+- Use the complete 4,376/547/547 SolidityBench split.
+- Build retrieval candidates exclusively from the training split.
+- Exclude the current sample, same-repository samples, contract-family variants, and normalized near duplicates from retrieval.
+- Use one rejected response per reference contract in the main DPO setting.
+- Keep `k = 1`, `tau = 0.1`, and seed 42 for the main experiment.
+- Record exact package versions, model revisions, input file hashes, and GPU details.
+- Use the same requirement-only prompt and greedy decoding procedure across compared methods.
 
-Training uses LoRA adapters and 8-bit loading by default to fit 7B-scale models on a single 32 GB GPU. For generation, `--load-in-8bit` is available when GPU memory is limited.
+## License
+
+No license file is currently included. Until a license is added, the repository should not be assumed to grant permission for reuse, modification, or redistribution beyond what is allowed by applicable law.
