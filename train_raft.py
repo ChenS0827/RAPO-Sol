@@ -49,6 +49,8 @@ def main():
 
     use_retrieval = args.mode == "raft"
     top_k = args.top_k if args.top_k is not None else cfg.top_k_retrieval
+    if top_k < 1:
+        raise ValueError("--top-k must be at least 1.")
     epochs = args.epochs if args.epochs is not None else cfg.sft_raft_epochs
     lr = args.learning_rate if args.learning_rate is not None else cfg.raft_learning_rate
     batch_size = cfg.per_device_train_batch_size

@@ -156,12 +156,25 @@ def apply_anchor_edits(code: str, anchors: Iterable[Anchor]) -> str:
 
 
 def sap_perturb(code: str, tau: float = 0.1, seed: int = 42) -> Optional[str]:
+    if not 0 < tau <= 1:
+        raise ValueError("tau must be in the interval (0, 1].")
     anchors = locate_anchors(code)
     if not anchors:
         return None
     rng = random.Random(seed)
     k = max(1, int(tau * len(anchors)))
-    selected = rng.sample(anchors, k=min(k, len(anchors)))
+    candidates = anchors[:]
+    rng.shuffle(candidates)
+    selected: List[Anchor] = []
+    for candidate in candidates:
+        overlaps = any(
+            candidate.start < existing.end and existing.start < candidate.end
+            for existing in selected
+        )
+        if not overlaps:
+            selected.append(candidate)
+        if len(selected) == min(k, len(anchors)):
+            break
     candidate = apply_anchor_edits(code, selected)
     if is_valid_solidity_fragment(code, candidate):
         return candidate

@@ -27,6 +27,10 @@ def main():
     tau = args.tau if args.tau is not None else cfg.sap_tau
     output_path = args.output_path or str(Path(cfg.preference_root) / f"train_{args.strategy}_tau{tau}.json")
     seeds = [int(item.strip()) for item in args.seeds.split(",") if item.strip()]
+    if not seeds:
+        raise ValueError("At least one integer seed is required.")
+    if not 0 < tau <= 1:
+        raise ValueError("--tau must be in the interval (0, 1].")
     records = load_json_records(train_path, debug_samples=args.debug_samples)
 
     preference_records = []

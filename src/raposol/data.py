@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
@@ -53,9 +54,32 @@ def build_direct_prompt(description: str) -> str:
     )
 
 
-def build_retrieval_prompt(description: str, ra_results: List[Dict], top_k: int = 1) -> str:
+def _normalize_code_for_retrieval(code: str) -> str:
+    code = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
+    code = re.sub(r"//[^\n]*", "", code)
+    return "".join(code.split())
+
+
+def build_retrieval_prompt(
+    description: str,
+    ra_results: List[Dict],
+    top_k: int = 1,
+    current_code: str = "",
+) -> str:
     parts = [RETRIEVAL_SYSTEM_PROMPT]
-    selected = ra_results[:top_k]
+    normalized_description = " ".join(description.split()).casefold()
+    normalized_code = _normalize_code_for_retrieval(current_code)
+    selected = []
+    for result in ra_results:
+        retrieved_description = " ".join(result.get("RA_description", "").split()).casefold()
+        retrieved_code = _normalize_code_for_retrieval(result.get("RA_code", ""))
+        if retrieved_description == normalized_description or (
+            normalized_code and retrieved_code == normalized_code
+        ):
+            continue
+        selected.append(result)
+        if len(selected) == top_k:
+            break
     if selected:
         parts.append("\n[Reference Examples]")
         for idx, result in enumerate(selected, start=1):
@@ -76,6 +100,8 @@ def format_sft_parts(prompt: str, code: str, tokenizer_name: str = "") -> tuple[
             "<|im_start|>assistant\n"
         )
         return prompt_text, f"{code}<|im_end|>"
+    if "deepseek" in lowered:
+        return f"### Instruction:\n{prompt}\n### Response:\n", f"{code}</s>"
     return f"<s>[INST] {prompt} [/INST]", f" {code} </s>"
 
 
@@ -87,6 +113,8 @@ def format_dpo_prompt(prompt: str, tokenizer_name: str = "") -> str:
             f"<|im_start|>user\n{prompt}<|im_end|>\n"
             "<|im_start|>assistant\n"
         )
+    if "deepseek" in lowered:
+        return f"### Instruction:\n{prompt}\n### Response:\n"
     return f"<s>[INST] {prompt} [/INST]"
 
 
@@ -94,6 +122,8 @@ def format_dpo_response(code: str, tokenizer_name: str = "") -> str:
     lowered = tokenizer_name.lower()
     if "qwen" in lowered:
         return f"{code}<|im_end|>"
+    if "deepseek" in lowered:
+        return f"{code}</s>"
     return f" {code} </s>"
 
 
@@ -115,7 +145,12 @@ def build_sft_dataset(
         description = sample.get("description", "")
         code = sample.get("code", "")
         if use_retrieval and not is_eval:
-            prompt = build_retrieval_prompt(description, sample.get("RA_result", []), top_k=top_k)
+            prompt = build_retrieval_prompt(
+                description,
+                sample.get("RA_result", []),
+                top_k=top_k,
+                current_code=code,
+            )
         else:
             prompt = build_direct_prompt(description)
         rows.append(

@@ -36,11 +36,13 @@ def make_prompt(description: str, model_name: str) -> str:
             "<|im_start|>system\nYou are a Solidity smart contract expert.<|im_end|>\n"
             f"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
         )
+    if "deepseek" in model_name.lower():
+        return f"### Instruction:\n{prompt}\n### Response:\n"
     return f"<s>[INST] {prompt} [/INST]"
 
 
 def extract_code(text: str) -> str:
-    for marker in ["[/INST]", "<|im_start|>assistant"]:
+    for marker in ["[/INST]", "<|im_start|>assistant", "### Response:"]:
         if marker in text:
             text = text.split(marker, 1)[-1]
     text = text.replace("<|im_end|>", "").replace("</s>", "")
